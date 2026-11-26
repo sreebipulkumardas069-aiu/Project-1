@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Project One">
+<title>Project One</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, sans-serif; background: #0d1117; color: #e6edf3; padding: 16px; padding-top: calc(env(safe-area-inset-top) + 8px); }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .sub { color: #8b949e; font-size: 13px; margin-bottom: 16px; }
+  .card { background: #161b22; border-radius: 14px; padding: 14px; margin-bottom: 14px; }
+  .balance { font-size: 30px; font-weight: 700; }
+  .row { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid #21262d; }
+  .row:last-child { border-bottom: none; }
+  .sym { font-weight: 600; }
+  .name { color: #8b949e; font-size: 12px; }
+  .up { color: #3fb950; } .down { color: #f85149; }
+  button { background: #238636; color: white; border: none; border-radius: 8px; padding: 8px 14px; font-size: 14px; margin-left: 6px; }
+  button:disabled { opacity: 0.4; }
+  button.sell { background: #da3633; }
+  input { background: #0d1117; color: #e6edf3; border: 1px solid #30363d; border-radius: 8px; padding: 8px; width: 90px; font-size: 14px; }
+  h2 { font-size: 16px; margin-bottom: 8px; }
+  .small { font-size: 12px; color: #8b949e; }
+  .reset { background: #30363d; margin: 0; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #f85149; margin-right: 6px; }
+  .dot.live { background: #3fb950; }
+</style>
+</head>
+<body>
+  <h1>Project One</h1>
+  <div class="sub"><span class="dot" id="dot"></span><span id="status">সংযোগ হচ্ছে...</span> · সিমুলেটেড ট্রেডিং, আসল টাকা নয়</div>
+
+  <div class="card">
+    <div class="small">মোট সম্পদ</div>
+    <div class="balance" id="total"></div>
+    <div class="small">নগদ: <span id="cash"></span></div>
+    <div class="small">মোট লাভ/লোকসান: <span id="pnl"></span></div>
+  </div>
+
+  <div class="card">
+    <h2>বাজার (লাইভ)</h2>
+    <div class="small" style="margin-bottom:8px">পরিমাণ: <input type="number" id="qty" value="0.01" min="0" step="any" inputmode="decimal"></div>
+    <div id="market"></div>
+  </div>
+
+  <div class="card">
+    <h2>পোর্টফোলিও</h2>
+    <div id="portfolio"></div>
+  </div>
+
+  <div class="card">
+    <h2>ট্রেডের ইতিহাস</h2>
+    <div id="history"></div>
+  </div>
+
+  <button class="reset" onclick="resetAll()">সব নতুন করে শুরু করুন</button>
+
+<script>
+const START_CASH = 10000;
+const assets = [
+  { sym: 'BTC', name: 'Bitcoin',  pair: 'btcusdt' },
+  { sym: 'ETH', name: 'Ethereum', pair: 'ethusdt' },
+  { sym: 'XRP', name: 'XRP',      pair: 'xrpusdt' }
+];
+
+let state = JSON.parse(localStorage.getItem('projectOneLive')) || {
+  cash: START_CASH, holdings: {}, history: []
+};
+// দাম সেভ রাখি না, শুধু মেমরিতে থাকে
+const prices = {};
+
+function save() { localStorage.setItem('projectOneLive', JSON.stringify(state)); }
+const fmt = n => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+
+let ws, retry = 0;
+function connect() {
+  const streams = assets.map(a => a.pair + '@miniTicker').join('/');
+  ws = new WebSocket('wss://data-stream.binance.vision/stream?streams=' + streams);
+
+  ws.onopen = () => {
+    retry = 0;
+    document.getElementById('dot').className = 'dot live';
+    document.getElementById('status').textContent = 'লাইভ';
+  };
+
+  ws.onmessage = e => {
+    const d = JSON.parse(e.data).data;
+    if (!d) return;
+    const asset = assets.find(a => a.pair.toUpperCase() === d.s);
+    if (!asset) return;
+    const now = parseFloat(d.c);
+    const prev = prices[asset.sym] ? prices[asset.sym].now : now;
+    prices[asset.sym] = { now, prev, open: parseFloat(d.o) };
+    render();
+  };
+
+  ws.onclose = () => {
+    document.getElementById('dot').className = 'dot';
+    document.getElementById('status').textContent = 'সংযোগ পুনরায় হচ্ছে...';
+    retry = Math.min(retry + 1, 6);
+    setTimeout(connect, retry * 1000);
+  };
+  ws.onerror = () => ws.close();
+}
+
+// ফোন লক বা ব্যাকগ্রাউন্ড থেকে ফিরলে আবার সংযোগ
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && (!ws || ws.readyState > 1)) connect();
+});
+
+function trade(sym, side) {
+  const qty = parseFloat(document.getElementById('qty').value) || 0;
+  if (qty <= 0) return alert('সঠিক পরিমাণ দিন');
+  if (!prices[sym]) return alert('দাম এখনো আসেনি, একটু অপেক্ষা করুন');
+  const price = prices[sym].now;
+  const cost = price * qty;
+  const h = state.holdings[sym] || { qty: 0, avg: 0 };
+
+  if (side === 'buy') {
+    if (cost > state.cash) return alert('পর্যাপ্ত নগদ নেই');
+    h.avg = (h.avg * h.qty + cost) / (h.qty + qty);
+    h.qty += qty;
+    state.cash -= cost;
+  } else {
+    if (qty > h.qty + 1e-12) return alert('এত পরিমাণ আপনার কাছে নেই');
+    h.qty = Math.max(0, h.qty - qty);
+    state.cash += cost;
+    if (h.qty === 0) h.avg = 0;
+  }
+  state.holdings[sym] = h;
+  state.history.unshift({ time: new Date().toLocaleTimeString(), sym, side, qty, price });
+  state.history = state.history.slice(0, 30);
+  save(); render();
+}
+
+function render() {
+  let holdingsValue = 0;
+  Object.keys(state.holdings).forEach(sym => {
+    const h = state.holdings[sym];
+    if (prices[sym]) holdingsValue += h.qty * prices[sym].now;
+  });
+  const total = state.cash + holdingsValue;
+  const pnl = total - START_CASH;
+
+  document.getElementById('total').textContent = fmt(total);
+  document.getElementById('cash').textContent = fmt(state.cash);
+  const pnlEl = document.getElementById('pnl');
+  pnlEl.textContent = (pnl >= 0 ? '+' : '') + fmt(pnl);
+  pnlEl.className = pnl >= 0 ? 'up' : 'down';
+
+  document.getElementById('market').innerHTML = assets.map(a => {
+    const p = prices[a.sym];
+    if (!p) return `<div class="row"><div><div class="sym">${a.sym}</div><div class="name">${a.name}</div></div><div class="small">লোড হচ্ছে...</div></div>`;
+    const cls = p.now >= p.prev ? 'up' : 'down';
+    const arrow = p.now >= p.prev ? '▲' : '▼';
+    const dayChange = ((p.now - p.open) / p.open) * 100;
+    return `<div class="row">
+      <div><div class="sym">${a.sym}</div><div class="name">${a.name} · 24ঘ: <span class="${dayChange >= 0 ? 'up' : 'down'}">${dayChange.toFixed(2)}%</span></div></div>
+      <div class="${cls}">${arrow} ${fmt(p.now)}</div>
+      <div><button onclick="trade('${a.sym}','buy')">কিনুন</button><button class="sell" onclick="trade('${a.sym}','sell')">বেচুন</button></div>
+    </div>`;
+  }).join('');
+
+  const owned = Object.keys(state.holdings).filter(s => state.holdings[s].qty > 0);
+  document.getElementById('portfolio').innerHTML = owned.length ? owned.map(sym => {
+    const h = state.holdings[sym];
+    const now = prices[sym] ? prices[sym].now : h.avg;
+    const value = h.qty * now;
+    const gain = value - h.qty * h.avg;
+    return `<div class="row">
+      <div><div class="sym">${sym}</div><div class="name">${h.qty} টি, গড় ${fmt(h.avg)}</div></div>
+      <div>${fmt(value)}</div>
+      <div class="${gain >= 0 ? 'up' : 'down'}">${gain >= 0 ? '+' : ''}${fmt(gain)}</div>
+    </div>`;
+  }).join('') : '<div class="small">এখনো কিছু কেনেননি</div>';
+
+  document.getElementById('history').innerHTML = state.history.length ? state.history.map(t =>
+    `<div class="row"><div class="small">${t.time}</div><div>${t.side === 'buy' ? 'কেনা' : 'বেচা'} ${t.qty} ${t.sym}</div><div>${fmt(t.price)}</div></div>`
+  ).join('') : '<div class="small">কোনো ট্রেড নেই</div>';
+}
+
+function resetAll() {
+  if (!confirm('সব মুছে নতুন করে শুরু করবেন?')) return;
+  localStorage.removeItem('projectOneLive');
+  location.reload();
+}
+
+render();
+connect();
+</script>
+</body>
+</html>
